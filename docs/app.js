@@ -1114,7 +1114,17 @@ $('#layers').addEventListener('toggle', () => {          // keep the drop-down o
 // ---------------------------------------------------------------- PNG: the map as drawn (base map, colors, lines, names) plus a title and legend strip
 function exportPng() {
   if (!S.frame) return;
-  const size = map.getSize(), headH = 50, footH = S.product === 'ptype' ? 168 : isDiff() ? 86 : 72, W = Math.max(900, size.x), sc = W / size.x, mapH = Math.round(size.y * sc);
+  const size = map.getSize(), Wt = Math.max(900, size.x);
+  // Subtitle: the status line without the model name (already in the title), wrapped at a " · " onto a second line if needed.
+  const mctx = document.createElement('canvas').getContext('2d'); mctx.font = `500 17px ${FONT}`;
+  const subFull = `${$('#status').textContent.replace(MODELS[S.model].name + ' · ', '')}  ·  Valid ${timeText(S.frame.header.valid_time_utc, S.frame.header.step_h)}`;
+  let subLines = [subFull];
+  if (mctx.measureText(subFull).width > Wt - 28) {
+    const parts = subFull.split(' · '); let k = parts.length - 1;
+    while (k > 1 && mctx.measureText(parts.slice(0, k).join(' · ')).width > Wt - 28) k--;
+    subLines = [parts.slice(0, k).join(' · '), parts.slice(k).join(' · ').trim()];
+  }
+  const headH = 62 + 24 * subLines.length, footH = S.product === 'ptype' ? 168 : isDiff() ? 86 : 72, W = Math.max(900, size.x), sc = W / size.x, mapH = Math.round(size.y * sc);
   const out = document.createElement('canvas'); out.width = W; out.height = headH + mapH + footH;
   const ctx = out.getContext('2d'), dark = S.theme === 'dark', ink = dark ? '#e6eaee' : '#1a2230', muted = dark ? '#9aa6b4' : '#5b6676', o = map.getContainer().getBoundingClientRect();
   ctx.fillStyle = dark ? '#151b23' : '#fff'; ctx.fillRect(0, 0, W, out.height);
@@ -1129,8 +1139,10 @@ function exportPng() {
   ctx.restore(); ctx.globalAlpha = 1;
   ctx.fillStyle = ink; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
   const title = $('#legend .t') ? $('#legend .t').textContent.replace(' ▸', '') : '';
-  ctx.font = `700 17px ${FONT}`; ctx.fillText(`${MODELS[S.model].name} · ${title}`, 12, 22);
-  ctx.font = `500 12px ${FONT}`; ctx.fillStyle = muted; ctx.fillText(`${$('#status').textContent}  ·  Valid ${timeText(S.frame.header.valid_time_utc, S.frame.header.step_h)}`, 12, 40);
+  // Title 26 px and subtitle 17 px, each shrunk only if needed to fit the image width.
+  const fit = (text, weight, px, min, y) => { let f = px; do { ctx.font = `${weight} ${f}px ${FONT}`; } while (ctx.measureText(text).width > W - 28 && --f > min); ctx.fillText(text, 14, y); };
+  fit(`${MODELS[S.model].name} · ${title}`, 700, 26, 16, 36);
+  ctx.fillStyle = muted; subLines.forEach((t, k) => fit(t, 500, 17, 11, 64 + 24 * k));
   const fy = headH + mapH, rowW = Math.min(W - 160, 560);
   const strip = (y, label, labels, colors) => {
     const x = label ? 120 : 12, w = rowW / colors.length;
