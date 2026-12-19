@@ -21,15 +21,18 @@ const QPF_COLORS = ['#c7e9c0', '#a1d99b', '#74c476', '#31a353', '#006d2c', '#fff
 // Winter Weather Blender's precipitation-type colors (light to dark).
 // 6-hour average rates. Rain, sleet and freezing rain: liquid in/hr. Snow: snowfall in/hr (6-h snowfall ÷ 6, same snow ratio as
 // the snowfall map), the way snow intensity is usually described.
-const RATE_BINS = [0.004, 0.01, 0.02, 0.04, 0.06, 0.1, 0.15, 0.2, 0.3, 0.4];
-const RATE_TICKS = ['Tr', '.01', '.02', '.04', '.06', '.10', '.15', '.20', '.30', '.40+'];
+// Liquid bins follow the NWS / AMS rain-intensity tiers: light up to 0.10 in/hr (4 green bins for rain), moderate 0.10-0.30
+// (yellow-orange), heavy above 0.30 (red-magenta).
+const RATE_BINS = [0.004, 0.02, 0.04, 0.07, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5];
+const RATE_TICKS = ['Tr', '.02', '.04', '.07', '.10', '.15', '.20', '.30', '.40', '.50+'];
+const intensity = (v) => (v > 0.3 ? 'heavy' : v > 0.1 ? 'moderate' : 'light');
 const SNOW_RATE_BINS = [0.02, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 const SNOW_RATE_TICKS = ['Tr', '0.1', '.25', '0.5', '.75', '1', '1.5', '2', '3', '4+'];
 const rateBins = (c) => (c === 2 ? SNOW_RATE_BINS : RATE_BINS), rateTicks = (c) => (c === 2 ? SNOW_RATE_TICKS : RATE_TICKS);
 // Position on a type's own scale (0 = first bin .. 9 = last), so neighbors of different types can be smoothed together.
 function rateLevel(v, bins) {
   if (!(v >= bins[0])) return -1;
-  for (let k = 0; k < bins.length - 1; k++) if (v < bins[k + 1]) return k + (v - bins[k]) / (bins[k + 1] - bins[k]);
+  for (let k = 0; k < bins.length - 1; k++) if (v <= bins[k + 1]) return Math.min(k + (v - bins[k]) / (bins[k + 1] - bins[k]), k + 0.999);
   return bins.length - 1;
 }
 const TYPE_NAME = ['None', 'Rain', 'Snow', 'Sleet', 'Freezing rain'];
@@ -852,6 +855,7 @@ function legend() {
   if (S.product === 'ptype') {
     html = '<b class="t">6-Hour Precip Rate &amp; Ending Type</b>'
       + `<div class="sub">in/hr, 6-hour average · snow as snowfall, others as liquid${S.frame ? ` · max liquid ${U.rate(S.max)}` : ''}</div>`
+      + `<div class="sub">Liquid: light ≤ .10 · moderate .10–.30 · heavy > .30 (NWS/AMS)</div>`
       + TYPE_ORDER.map((c) => `<div class="rate"><span>${TYPE_NAME[c]}</span>${bins(rateTicks(c), RATE_COLORS[c])}</div>`).join('');
   } else if (isDiff()) {
     const snow = S.product === 'snow', f = snow ? U.snow : U.precip, st = DIFF_STEPS[S.product];
@@ -892,7 +896,7 @@ function typeOf(i) { const a = S.frame.arrays; return a.ptype ? a.ptype[i] : 0; 
 function valueText(ll) {          // "Type - value", nothing where there is nothing to show
   const i = cellAt(ll);
   if (i < 0) return null;
-  if (S.product === 'ptype') { const t = typeOf(i), a = S.frame.arrays; return t ? (t === 2 && a.snow_6h_in ? `Snow - ${U.rate(a.snow_6h_in[i] / 6)} in/hr snowfall` : `${TYPE_NAME[t]} - ${U.rate(S.grid[i])} in/hr`) : null; }
+  if (S.product === 'ptype') { const t = typeOf(i), a = S.frame.arrays; return t ? (t === 2 && a.snow_6h_in ? `Snow - ${U.rate(a.snow_6h_in[i] / 6)} in/hr snowfall` : `${TYPE_NAME[t]}, ${intensity(S.grid[i])} - ${U.rate(S.grid[i])} in/hr`) : null; }
   const v = sampleBilinear(S.grid, ll.lat, ll.lng);
   if (isDiff()) { const f = S.product === 'snow' ? U.snow : U.precip; return Math.abs(v) >= DIFF_STEPS[S.product][0] / 2 ? `AIGFS − AIFS: ${v > 0 ? '+' : '−'}${f(Math.abs(v))} in` : null; }
   if (S.product === 'snow') return v >= 0.05 ? `Snowfall - ${U.snow(v)} in` : null;
@@ -924,7 +928,7 @@ function showPoint() {
   const row = (k, v) => rows.push(`<tr><td>${k}</td><td>${v}</td></tr>`);
   const deg = (k) => `${U.degF(a[k][i])}°F`;
   if (S.product === 'ptype') {
-    row('6-h average rate', `${U.rate(S.grid[i])} in/hr liquid${a.snow_6h_in && a.snow_6h_in[i] > 0 ? ` · ${U.rate(a.snow_6h_in[i] / 6)} in/hr snowfall` : ''}`); row('6-h liquid', `${U.precip(a.precip_6h_in[i])}"`);
+    row('6-h average rate', `${U.rate(S.grid[i])} in/hr liquid (${intensity(S.grid[i])})${a.snow_6h_in && a.snow_6h_in[i] > 0 ? ` · ${U.rate(a.snow_6h_in[i] / 6)} in/hr snowfall` : ''}`); row('6-h liquid', `${U.precip(a.precip_6h_in[i])}"`);
     if (S.frame.parts) { const [x, y] = S.frame.parts.map((p) => p.arrays); row('AIFS · AIGFS 6-h liquid, type', `${U.precip(x.precip_6h_in[i])}" ${TYPE_NAME[x.ptype[i]]} · ${U.precip(y.precip_6h_in[i])}" ${TYPE_NAME[y.ptype[i]]}`); }
     if (num('swe_6h_in') && a.swe_6h_in[i] > 0) row('6-h snow, SWE, SLR', `${U.snow(a.snow_6h_in[i])}" · ${U.precip(a.swe_6h_in[i])}" · ${a.slr[i].toFixed(1)}:1`);
   } else {
@@ -958,7 +962,7 @@ function about() {
   $('#about').innerHTML = `<button class="x" type="button" aria-label="Close">×</button><h3>About this viewer</h3>
     ${isLegacy() ? `<p><b>Older cycle (schema v${c.schema_version}).</b> Built with the previous algorithm; the next pipeline run replaces it.</p>` : ''}
     <p><b>Data:</b> the newest complete ${S.model === 'aigfs' ? 'NOAA AIGFS (operational AI GFS, 0.25°, from NOMADS)' : 'ECMWF AIFS Single (0.25°)'} 00Z or 12Z run, F006–F240 in 6-hour steps. Switch models with the Model menu. Units: inches, in/hr, °F, feet; pressure in mb, thickness in dam.</p>
-    <p><b>Precip rate &amp; type:</b> the 6-hour average rate, colored by the type at the end of the interval: liquid in/hr for rain, sleet and freezing rain (Tr = 0.004 in/hr, top bin 0.40+), and snowfall in/hr for snow (6-hour snowfall ÷ 6 with the snowfall map\'s snow ratio; Tr = 0.02, top bin 4+). These are 6-hour averages, so hourly peaks run higher. Type is the Birk et al. (2021) modified Bourgouin method on wet-bulb melting and refreezing energies from the terrain up through 200 mb, with the cloud-ice check. Ties at 100% use the unclipped score, and the AIFS native snow share counts as evidence of ice in cloud. Less than 0.024" in 6 h gets no type. Each point shows its highest-scoring type; tap it to see every type\'s score.</p>
+    <p><b>Precip rate &amp; type:</b> the 6-hour average rate, colored by the type at the end of the interval: liquid in/hr for rain, sleet and freezing rain, binned on the NWS / AMS intensity tiers (light up to 0.10 in/hr, moderate 0.10–0.30, heavy above 0.30; Tr = 0.004), and snowfall in/hr for snow (6-hour snowfall ÷ 6 with the snowfall map\'s snow ratio; Tr = 0.02, top bin 4+). These are 6-hour averages, so hourly peaks run higher. Type is the Birk et al. (2021) modified Bourgouin method on wet-bulb melting and refreezing energies from the terrain up through 200 mb, with the cloud-ice check. Ties at 100% use the unclipped score, and the AIFS native snow share counts as evidence of ice in cloud. Less than 0.024" in 6 h gets no type. Each point shows its highest-scoring type; tap it to see every type\'s score.</p>
     <p><b>Snowfall:</b> ${sm.startsWith('aifs_sf_') || !sm ? 'AIFS native snowfall water equivalent' : 'thermal snow share of total precipitation'} × a DGZ / ice-saturation / ascent / surface-wet-bulb snow ratio (4:1–25:1) × ground-melt efficiency (1 at a 34.7°F surface wet-bulb, 0 at 37.4°F).</p>
     ${S.model === 'aigfs' ? '<p><b>AIGFS differences:</b> AIGFS publishes no snowfall, 2-m dewpoint, surface pressure or terrain. Snow water equivalent is total precipitation × the Bourgouin snow share (snow score ÷ all scores, averaged over the interval); surface pressure comes from MSLP and the ECMWF 0.25° terrain; 2-m dewpoint from the specific humidity at the surface. Without a native snow share, a column with no melting layer over a sub-freezing surface is treated as ice-initiated (snow), so freezing drizzle from ice-free cloud is not diagnosed; warm-nose freezing rain and sleet are unaffected.</p>' : ''}
     ${MODELS[S.model].combo ? '<p><b>Blend and difference:</b> both models at the same valid time, totals counted from the start of the newer run. The blend\'s precipitation, snow water and snowfall use a local probability-matched mean: the two-model average decides where it falls, and within each ~10° neighborhood the amounts are reassigned, rank for rank, from both models\' values pooled together, so the heavier cores are kept instead of being averaged down while the area total matches the plain average. Type is the top of the type scores averaged over the models that are wet there. Pressure, thickness and wet-bulb lines are plain averages. Click a point to see each model\'s value. The difference map is AIGFS minus AIFS: purple where AIGFS is higher, orange where AIFS is higher.</p>' : ''}
