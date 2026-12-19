@@ -19,8 +19,19 @@ const QPF_BINS = [0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30];
 const QPF_COLORS = ['#c7e9c0', '#a1d99b', '#74c476', '#31a353', '#006d2c', '#ffff8a', '#ffcc4f', '#fe8d3c', '#fc4e2a', '#d61a1c', '#ad0026', '#700026', '#3b0030', '#4c0073', '#ffdbff'];
 // 6-hour average liquid rate (in/hr), one stepped ramp per type. Rain: the radar page's rate colors; snow, sleet and freezing rain: the
 // Winter Weather Blender's precipitation-type colors (light to dark).
-const RATE_BINS = [0.004, 0.01, 0.02, 0.04, 0.06, 0.1, 0.15, 0.25, 0.5, 1];
-const RATE_TICKS = ['Tr', '.01', '.02', '.04', '.06', '.10', '.15', '.25', '.50', '1+'];
+// 6-hour average rates. Rain, sleet and freezing rain: liquid in/hr. Snow: snowfall in/hr (6-h snowfall ÷ 6, same snow ratio as
+// the snowfall map), the way snow intensity is usually described.
+const RATE_BINS = [0.004, 0.01, 0.02, 0.04, 0.06, 0.1, 0.15, 0.2, 0.3, 0.4];
+const RATE_TICKS = ['Tr', '.01', '.02', '.04', '.06', '.10', '.15', '.20', '.30', '.40+'];
+const SNOW_RATE_BINS = [0.02, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
+const SNOW_RATE_TICKS = ['Tr', '0.1', '.25', '0.5', '.75', '1', '1.5', '2', '3', '4+'];
+const rateBins = (c) => (c === 2 ? SNOW_RATE_BINS : RATE_BINS), rateTicks = (c) => (c === 2 ? SNOW_RATE_TICKS : RATE_TICKS);
+// Position on a type's own scale (0 = first bin .. 9 = last), so neighbors of different types can be smoothed together.
+function rateLevel(v, bins) {
+  if (!(v >= bins[0])) return -1;
+  for (let k = 0; k < bins.length - 1; k++) if (v < bins[k + 1]) return k + (v - bins[k]) / (bins[k + 1] - bins[k]);
+  return bins.length - 1;
+}
 const TYPE_NAME = ['None', 'Rain', 'Snow', 'Sleet', 'Freezing rain'];
 const TYPE_ORDER = [1, 2, 3, 4];
 const RATE_COLORS = {
@@ -590,11 +601,9 @@ function colorAt(i, v) {          // [r,g,b] or null for cell i with mapped valu
     return k < 0 ? null : (v > 0 ? RGB_DPOS : RGB_DNEG)[k];
   }
   if (S.product === 'ptype') {
-    if (v < RATE_BINS[0]) return null;
-    const a = S.frame.arrays, raw = a.ptype ? a.ptype[i] : 0;
-    if (!raw) return null;
-    const code = raw;
-    return RGB_RATE[code][Math.max(0, binOf(RATE_BINS, v))];
+    typeCodes();
+    const code = codeCache.codes[i];
+    return code ? RGB_RATE[code][Math.min(9, Math.floor(codeCache.levels[i]))] : null;
   }
   const bins = S.product === 'snow' ? SNOW_BINS : QPF_BINS, k = binOf(bins, v);
   return k < 0 ? null : (S.product === 'snow' ? RGB_SNOW : RGB_QPF)[k];
@@ -605,9 +614,13 @@ const RGB_SNOW = SNOW_COLORS.map(rgb), RGB_QPF = QPF_COLORS.map(rgb);
 let cellCanvas = null, cellKey = null, offCanvas = null, codeCache = null;
 function typeCodes() {          // per cell: 0 dry, 1-4 type
   if (codeCache && codeCache.frame === S.frame) return codeCache.codes;
-  const a = S.frame.arrays, codes = new Uint8Array(a.ptype.length);
-  for (let i = 0; i < codes.length; i++) codes[i] = a.ptype[i];
-  codeCache = { frame: S.frame, codes };
+  const a = S.frame.arrays, n = a.ptype.length, codes = new Uint8Array(n), levels = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const c = a.ptype[i];
+    levels[i] = c === 2 && a.snow_6h_in ? rateLevel(a.snow_6h_in[i] / 6, SNOW_RATE_BINS) : rateLevel(a.precip_6h_in[i] / 6, RATE_BINS);
+    codes[i] = c && levels[i] >= 0 ? c : 0;
+  }
+  codeCache = { frame: S.frame, codes, levels };
   return codes;
 }
 // Smooth precipitation type. Bilinear weights of the four surrounding cells: the field is drawn where the wet cells carry at
@@ -623,9 +636,8 @@ function ptypeColor(codes, rate, i00, i01, i10, i11, tx, ty) {
   if ((c = codes[i10])) { PT_W[c] += w10; wet += w10; sum += rate[i10] * w10; }
   if ((c = codes[i11])) { PT_W[c] += w11; wet += w11; sum += rate[i11] * w11; }
   if (wet < 0.5) return null;
-  const v = sum / wet; if (v < RATE_BINS[0]) return null;
-  let best = 1; for (let c = 2; c <= 5; c++) if (PT_W[c] > PT_W[best]) best = c;
-  return RGB_RATE[best][Math.max(0, binOf(RATE_BINS, v))];
+  let best = 1; for (let c = 2; c <= 4; c++) if (PT_W[c] > PT_W[best]) best = c;
+  return RGB_RATE[best][Math.min(9, Math.floor(sum / wet))];
 }
 function drawWx() {
   const { ctx, W, H } = fit(wxCanvas);
@@ -676,7 +688,7 @@ function drawWx() {
       const c = cols[px]; if (!c) continue;
       const [x0, x1, tx] = c;
       let col;
-      if (codes) col = ptypeColor(codes, grid, y0 * g.nx + x0, y0 * g.nx + x1, y1 * g.nx + x0, y1 * g.nx + x1, tx, ty);
+      if (codes) col = ptypeColor(codes, codeCache.levels, y0 * g.nx + x0, y0 * g.nx + x1, y1 * g.nx + x0, y1 * g.nx + x1, tx, ty);
       else col = colorAt(-1, (grid[y0 * g.nx + x0] * (1 - tx) + grid[y0 * g.nx + x1] * tx) * (1 - ty) + (grid[y1 * g.nx + x0] * (1 - tx) + grid[y1 * g.nx + x1] * tx) * ty);
       if (!col) continue;
       const o = (py * rw + px) * 4; d[o] = col[0]; d[o + 1] = col[1]; d[o + 2] = col[2]; d[o + 3] = 255;
@@ -839,8 +851,8 @@ function legend() {
   let html;
   if (S.product === 'ptype') {
     html = '<b class="t">6-Hour Precip Rate &amp; Ending Type</b>'
-      + `<div class="sub">in/hr, 6-hour average liquid equivalent${S.frame ? ` · max ${U.rate(S.max)}` : ''}</div>`
-      + TYPE_ORDER.map((c) => `<div class="rate"><span>${TYPE_NAME[c]}</span>${bins(RATE_TICKS, RATE_COLORS[c])}</div>`).join('');
+      + `<div class="sub">in/hr, 6-hour average · snow as snowfall, others as liquid${S.frame ? ` · max liquid ${U.rate(S.max)}` : ''}</div>`
+      + TYPE_ORDER.map((c) => `<div class="rate"><span>${TYPE_NAME[c]}</span>${bins(rateTicks(c), RATE_COLORS[c])}</div>`).join('');
   } else if (isDiff()) {
     const snow = S.product === 'snow', f = snow ? U.snow : U.precip, st = DIFF_STEPS[S.product];
     const win = S.windowH === 'total' ? `Total since ${S.cycle ? S.cycle.startLabel : ""}` : `${S.windowH}-Hour`, lab = (v) => String(v).replace(/^0\./, '.');
@@ -880,7 +892,7 @@ function typeOf(i) { const a = S.frame.arrays; return a.ptype ? a.ptype[i] : 0; 
 function valueText(ll) {          // "Type - value", nothing where there is nothing to show
   const i = cellAt(ll);
   if (i < 0) return null;
-  if (S.product === 'ptype') { const t = typeOf(i); return t ? `${TYPE_NAME[t]} - ${U.rate(S.grid[i])} in/hr` : null; }
+  if (S.product === 'ptype') { const t = typeOf(i), a = S.frame.arrays; return t ? (t === 2 && a.snow_6h_in ? `Snow - ${U.rate(a.snow_6h_in[i] / 6)} in/hr snowfall` : `${TYPE_NAME[t]} - ${U.rate(S.grid[i])} in/hr`) : null; }
   const v = sampleBilinear(S.grid, ll.lat, ll.lng);
   if (isDiff()) { const f = S.product === 'snow' ? U.snow : U.precip; return Math.abs(v) >= DIFF_STEPS[S.product][0] / 2 ? `AIGFS − AIFS: ${v > 0 ? '+' : '−'}${f(Math.abs(v))} in` : null; }
   if (S.product === 'snow') return v >= 0.05 ? `Snowfall - ${U.snow(v)} in` : null;
@@ -912,7 +924,7 @@ function showPoint() {
   const row = (k, v) => rows.push(`<tr><td>${k}</td><td>${v}</td></tr>`);
   const deg = (k) => `${U.degF(a[k][i])}°F`;
   if (S.product === 'ptype') {
-    row('6-h average rate', `${U.rate(S.grid[i])} in/hr`); row('6-h liquid', `${U.precip(a.precip_6h_in[i])}"`);
+    row('6-h average rate', `${U.rate(S.grid[i])} in/hr liquid${a.snow_6h_in && a.snow_6h_in[i] > 0 ? ` · ${U.rate(a.snow_6h_in[i] / 6)} in/hr snowfall` : ''}`); row('6-h liquid', `${U.precip(a.precip_6h_in[i])}"`);
     if (S.frame.parts) { const [x, y] = S.frame.parts.map((p) => p.arrays); row('AIFS · AIGFS 6-h liquid, type', `${U.precip(x.precip_6h_in[i])}" ${TYPE_NAME[x.ptype[i]]} · ${U.precip(y.precip_6h_in[i])}" ${TYPE_NAME[y.ptype[i]]}`); }
     if (num('swe_6h_in') && a.swe_6h_in[i] > 0) row('6-h snow, SWE, SLR', `${U.snow(a.snow_6h_in[i])}" · ${U.precip(a.swe_6h_in[i])}" · ${a.slr[i].toFixed(1)}:1`);
   } else {
@@ -946,7 +958,7 @@ function about() {
   $('#about').innerHTML = `<button class="x" type="button" aria-label="Close">×</button><h3>About this viewer</h3>
     ${isLegacy() ? `<p><b>Older cycle (schema v${c.schema_version}).</b> Built with the previous algorithm; the next pipeline run replaces it.</p>` : ''}
     <p><b>Data:</b> the newest complete ${S.model === 'aigfs' ? 'NOAA AIGFS (operational AI GFS, 0.25°, from NOMADS)' : 'ECMWF AIFS Single (0.25°)'} 00Z or 12Z run, F006–F240 in 6-hour steps. Switch models with the Model menu. Units: inches, in/hr, °F, feet; pressure in mb, thickness in dam.</p>
-    <p><b>Precip rate &amp; type:</b> the 6-hour liquid equivalent ÷ 6, colored by the type at the end of the interval. Type is the Birk et al. (2021) modified Bourgouin method on wet-bulb melting and refreezing energies from the terrain up through 200 mb, with the cloud-ice check. Ties at 100% use the unclipped score, and the AIFS native snow share counts as evidence of ice in cloud. Less than 0.024" in 6 h gets no type. Each point shows its highest-scoring type; tap it to see every type\'s score.</p>
+    <p><b>Precip rate &amp; type:</b> the 6-hour average rate, colored by the type at the end of the interval: liquid in/hr for rain, sleet and freezing rain (Tr = 0.004 in/hr, top bin 0.40+), and snowfall in/hr for snow (6-hour snowfall ÷ 6 with the snowfall map\'s snow ratio; Tr = 0.02, top bin 4+). These are 6-hour averages, so hourly peaks run higher. Type is the Birk et al. (2021) modified Bourgouin method on wet-bulb melting and refreezing energies from the terrain up through 200 mb, with the cloud-ice check. Ties at 100% use the unclipped score, and the AIFS native snow share counts as evidence of ice in cloud. Less than 0.024" in 6 h gets no type. Each point shows its highest-scoring type; tap it to see every type\'s score.</p>
     <p><b>Snowfall:</b> ${sm.startsWith('aifs_sf_') || !sm ? 'AIFS native snowfall water equivalent' : 'thermal snow share of total precipitation'} × a DGZ / ice-saturation / ascent / surface-wet-bulb snow ratio (4:1–25:1) × ground-melt efficiency (1 at a 34.7°F surface wet-bulb, 0 at 37.4°F).</p>
     ${S.model === 'aigfs' ? '<p><b>AIGFS differences:</b> AIGFS publishes no snowfall, 2-m dewpoint, surface pressure or terrain. Snow water equivalent is total precipitation × the Bourgouin snow share (snow score ÷ all scores, averaged over the interval); surface pressure comes from MSLP and the ECMWF 0.25° terrain; 2-m dewpoint from the specific humidity at the surface. Without a native snow share, a column with no melting layer over a sub-freezing surface is treated as ice-initiated (snow), so freezing drizzle from ice-free cloud is not diagnosed; warm-nose freezing rain and sleet are unaffected.</p>' : ''}
     ${MODELS[S.model].combo ? '<p><b>Blend and difference:</b> both models at the same valid time, totals counted from the start of the newer run. The blend\'s precipitation, snow water and snowfall use a local probability-matched mean: the two-model average decides where it falls, and within each ~10° neighborhood the amounts are reassigned, rank for rank, from both models\' values pooled together, so the heavier cores are kept instead of being averaged down while the area total matches the plain average. Type is the top of the type scores averaged over the models that are wet there. Pressure, thickness and wet-bulb lines are plain averages. Click a point to see each model\'s value. The difference map is AIGFS minus AIFS: purple where AIGFS is higher, orange where AIFS is higher.</p>' : ''}
@@ -1124,7 +1136,7 @@ function exportPng() {
     labels.forEach((t, k) => ctx.fillText(t, x + (k + 0.5) * w, y + 21)); ctx.textAlign = 'left';
   };
   if (isDiff()) { const st = DIFF_STEPS[S.product], lab = (v) => String(v).replace(/^0\./, '.'); strip(fy + 6, 'AIGFS higher', st.map((v) => '+' + lab(v)), DIFF_POS); strip(fy + 33, 'AIFS higher', st.map((v) => '−' + lab(v)), DIFF_NEG); }
-  else if (S.product === 'ptype') TYPE_ORDER.forEach((c, k) => strip(fy + 10 + k * 27, TYPE_NAME[c], RATE_TICKS, RATE_COLORS[c]));
+  else if (S.product === 'ptype') TYPE_ORDER.forEach((c, k) => strip(fy + 10 + k * 27, TYPE_NAME[c], rateTicks(c), RATE_COLORS[c]));
   else if (S.product === 'snow') strip(fy + 12, '', SNOW_BINS.map((v, k) => (k === SNOW_BINS.length - 1 ? '36+' : String(v))), SNOW_COLORS);
   else strip(fy + 12, '', QPF_BINS.map((v, k) => (k === QPF_BINS.length - 1 ? '30+' : String(v))), QPF_COLORS);
   ctx.font = `500 10.5px ${FONT}`; ctx.fillStyle = muted;
