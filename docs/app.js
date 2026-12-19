@@ -18,11 +18,11 @@ const SNOW_COLORS = ['#bdd7e7', '#6baed6', '#3182bd', '#08519c', '#082694', '#ff
 const QPF_BINS = [0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20, 30];
 const QPF_COLORS = ['#c7e9c0', '#a1d99b', '#74c476', '#31a353', '#006d2c', '#ffff8a', '#ffcc4f', '#fe8d3c', '#fc4e2a', '#d61a1c', '#ad0026', '#700026', '#3b0030', '#4c0073', '#ffdbff'];
 // 6-hour average liquid rate (in/hr), one stepped ramp per type. Rain: the radar page's rate colors; snow, sleet and freezing rain: the
-// Winter Weather Blender's precipitation-type colors (light to dark); mix: the radar page's rain/snow mix amber.
+// Winter Weather Blender's precipitation-type colors (light to dark).
 const RATE_BINS = [0.004, 0.01, 0.02, 0.04, 0.06, 0.1, 0.15, 0.25, 0.5, 1];
 const RATE_TICKS = ['Tr', '.01', '.02', '.04', '.06', '.10', '.15', '.25', '.50', '1+'];
-const TYPE_NAME = ['None', 'Rain', 'Snow', 'Sleet', 'Freezing rain', 'Mix'];
-const TYPE_ORDER = [1, 2, 3, 4, 5];
+const TYPE_NAME = ['None', 'Rain', 'Snow', 'Sleet', 'Freezing rain'];
+const TYPE_ORDER = [1, 2, 3, 4];
 const RATE_COLORS = {
   1: ['#c7e9c0', '#a1d99b', '#41ab5d', '#006d2c', '#ffff3b', '#ffb000', '#ff6a00', '#e31a1c', '#99000d', '#ee16f5'],
   2: ['#93d7ff', '#6ab7ff', '#4299ff', '#2885ff', '#005ef5', '#0050e1', '#003cc0', '#002eab', '#001a8d', '#00076c'],
@@ -502,9 +502,9 @@ function blendArrays(A, G, nx, ny) {
     for (let i = 0; i < n; i++) { const m = (A.precip_6h_in[i] + G.precip_6h_in[i]) / 2, s = (x[i] + y[i]) / 2; o[i] = m > 0 ? s * P[i] / m : s; }
     out[k] = o;
   }
-  // Type: average the type scores of the models that are wet there and take the top one; "Mix" where the models disagree.
+  // Type: average the type scores of the models that are wet there and take the top one.
   if (A.ptype && G.ptype && A.ptype_rain_prob && G.ptype_rain_prob) {
-    const pt = new Uint8Array(n), mix = new Uint8Array(n), pr = PROBS.map(() => new Uint8Array(n)), wetP = out.precip_6h_in;
+    const pt = new Uint8Array(n), pr = PROBS.map(() => new Uint8Array(n)), wetP = out.precip_6h_in;
     for (let i = 0; i < n; i++) {
       const wa = A.ptype[i] > 0, wg = G.ptype[i] > 0, w = (wa ? 1 : 0) + (wg ? 1 : 0);
       let best = 0, top = -1;
@@ -515,9 +515,8 @@ function blendArrays(A, G, nx, ny) {
       }
       if (!w || !(wetP[i] >= WET_6H)) continue;
       pt[i] = best;
-      mix[i] = (wa && wg && A.ptype[i] !== G.ptype[i]) || (wa && A.ptype_mix && A.ptype_mix[i]) || (wg && G.ptype_mix && G.ptype_mix[i]) ? 1 : 0;
     }
-    out.ptype = pt; out.ptype_mix = mix; PROBS.forEach((k, t) => { out[k] = pr[t]; });
+    out.ptype = pt; PROBS.forEach((k, t) => { out[k] = pr[t]; });
   }
   return out;
 }
@@ -594,7 +593,7 @@ function colorAt(i, v) {          // [r,g,b] or null for cell i with mapped valu
     if (v < RATE_BINS[0]) return null;
     const a = S.frame.arrays, raw = a.ptype ? a.ptype[i] : 0;
     if (!raw) return null;
-    const code = a.ptype_mix && a.ptype_mix[i] === 1 ? 5 : raw;
+    const code = raw;
     return RGB_RATE[code][Math.max(0, binOf(RATE_BINS, v))];
   }
   const bins = S.product === 'snow' ? SNOW_BINS : QPF_BINS, k = binOf(bins, v);
@@ -604,10 +603,10 @@ const RGB_RATE = Object.fromEntries(Object.entries(RATE_COLORS).map(([k, v]) => 
 const RGB_SNOW = SNOW_COLORS.map(rgb), RGB_QPF = QPF_COLORS.map(rgb);
 
 let cellCanvas = null, cellKey = null, offCanvas = null, codeCache = null;
-function typeCodes() {          // per cell: 0 dry, 1-4 type, 5 mix
+function typeCodes() {          // per cell: 0 dry, 1-4 type
   if (codeCache && codeCache.frame === S.frame) return codeCache.codes;
   const a = S.frame.arrays, codes = new Uint8Array(a.ptype.length);
-  for (let i = 0; i < codes.length; i++) codes[i] = a.ptype[i] && a.ptype_mix && a.ptype_mix[i] === 1 ? 5 : a.ptype[i];
+  for (let i = 0; i < codes.length; i++) codes[i] = a.ptype[i];
   codeCache = { frame: S.frame, codes };
   return codes;
 }
@@ -877,7 +876,7 @@ function cellAt(ll) {
   const c = Math.round((ll.lng - g.lon_min) / g.dx), r = Math.round((g.lat_max - ll.lat) / g.dy);
   return c < 0 || r < 0 || c >= g.nx || r >= g.ny ? -1 : r * g.nx + c;
 }
-function typeOf(i) { const a = S.frame.arrays, raw = a.ptype ? a.ptype[i] : 0; return raw && a.ptype_mix && a.ptype_mix[i] === 1 ? 5 : raw; }
+function typeOf(i) { const a = S.frame.arrays; return a.ptype ? a.ptype[i] : 0; }
 function valueText(ll) {          // "Type - value", nothing where there is nothing to show
   const i = cellAt(ll);
   if (i < 0) return null;
@@ -947,10 +946,10 @@ function about() {
   $('#about').innerHTML = `<button class="x" type="button" aria-label="Close">×</button><h3>About this viewer</h3>
     ${isLegacy() ? `<p><b>Older cycle (schema v${c.schema_version}).</b> Built with the previous algorithm; the next pipeline run replaces it.</p>` : ''}
     <p><b>Data:</b> the newest complete ${S.model === 'aigfs' ? 'NOAA AIGFS (operational AI GFS, 0.25°, from NOMADS)' : 'ECMWF AIFS Single (0.25°)'} 00Z or 12Z run, F006–F240 in 6-hour steps. Switch models with the Model menu. Units: inches, in/hr, °F, feet; pressure in mb, thickness in dam.</p>
-    <p><b>Precip rate &amp; type:</b> the 6-hour liquid equivalent ÷ 6, colored by the type at the end of the interval. Type is the Birk et al. (2021) modified Bourgouin method on wet-bulb melting and refreezing energies from the terrain up through 200 mb, with the cloud-ice check. Ties at 100% use the unclipped score, and the AIFS native snow share counts as evidence of ice in cloud. Less than 0.024" in 6 h gets no type. <b>Mix</b> = a second type ≥ 25%, a confident change since the last step, or a 15–85% native snow share where the profile is marginal.</p>
+    <p><b>Precip rate &amp; type:</b> the 6-hour liquid equivalent ÷ 6, colored by the type at the end of the interval. Type is the Birk et al. (2021) modified Bourgouin method on wet-bulb melting and refreezing energies from the terrain up through 200 mb, with the cloud-ice check. Ties at 100% use the unclipped score, and the AIFS native snow share counts as evidence of ice in cloud. Less than 0.024" in 6 h gets no type. Each point shows its highest-scoring type; tap it to see every type\'s score.</p>
     <p><b>Snowfall:</b> ${sm.startsWith('aifs_sf_') || !sm ? 'AIFS native snowfall water equivalent' : 'thermal snow share of total precipitation'} × a DGZ / ice-saturation / ascent / surface-wet-bulb snow ratio (4:1–25:1) × ground-melt efficiency (1 at a 34.7°F surface wet-bulb, 0 at 37.4°F).</p>
     ${S.model === 'aigfs' ? '<p><b>AIGFS differences:</b> AIGFS publishes no snowfall, 2-m dewpoint, surface pressure or terrain. Snow water equivalent is total precipitation × the Bourgouin snow share (snow score ÷ all scores, averaged over the interval); surface pressure comes from MSLP and the ECMWF 0.25° terrain; 2-m dewpoint from the specific humidity at the surface. Without a native snow share, a column with no melting layer over a sub-freezing surface is treated as ice-initiated (snow), so freezing drizzle from ice-free cloud is not diagnosed; warm-nose freezing rain and sleet are unaffected.</p>' : ''}
-    ${MODELS[S.model].combo ? '<p><b>Blend and difference:</b> both models at the same valid time, totals counted from the start of the newer run. The blend\'s precipitation, snow water and snowfall use a local probability-matched mean: the two-model average decides where it falls, and within each ~10° neighborhood the amounts are reassigned, rank for rank, from both models\' values pooled together, so the heavier cores are kept instead of being averaged down while the area total matches the plain average. Type is the top of the type scores averaged over the models that are wet there; <b>Mix</b> where the models give different types. Pressure, thickness and wet-bulb lines are plain averages. Click a point to see each model\'s value. The difference map is AIGFS minus AIFS: purple where AIGFS is higher, orange where AIFS is higher.</p>' : ''}
+    ${MODELS[S.model].combo ? '<p><b>Blend and difference:</b> both models at the same valid time, totals counted from the start of the newer run. The blend\'s precipitation, snow water and snowfall use a local probability-matched mean: the two-model average decides where it falls, and within each ~10° neighborhood the amounts are reassigned, rank for rank, from both models\' values pooled together, so the heavier cores are kept instead of being averaged down while the area total matches the plain average. Type is the top of the type scores averaged over the models that are wet there. Pressure, thickness and wet-bulb lines are plain averages. Click a point to see each model\'s value. The difference map is AIGFS minus AIFS: purple where AIGFS is higher, orange where AIFS is higher.</p>' : ''}
     <p><b>Lines:</b> sea-level pressure every 4 mb with H/L centers; 1000–500 mb thickness every 6 dam (540 bold); surface wet-bulb 32°F (red) and 28°F (blue), and the same values dashed for the warmest wet-bulb between 925 and 700 mb. A dashed red line on the warm side of a cold surface means a warm nose: sleet or freezing rain.</p>
     <p>Hover for the value; click a point for every field there. Space plays, arrow keys step, Esc closes panels.</p>
     <p>${CREDIT}. Forecast data © ECMWF, CC-BY-4.0. Base map: Natural Earth, GeoNames, US Census Bureau.</p>`;
