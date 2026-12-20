@@ -94,17 +94,40 @@ jobs:
           mkdir -p docs/aigfs/data
           if [ -n "$run" ] && gh run download "$run" -n forecast-state-aigfs -D docs/aigfs/data; then echo "Restored AIGFS state from run $run"; fi
           [ -f docs/aigfs/data/manifest.json ] || echo '{"cycles":[],"updated_utc":null}' > docs/aigfs/data/manifest.json
+      # QPF calibration state (archived raw QPF, Stage IV grids, fitted tables) rolls forward in its own artifact.
+      - name: Restore QPF calibration state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          list="$(gh api --method GET "repos/$GH_REPO/actions/artifacts" -f name=qpf-calibration -f per_page=20)"
+          run="$(jq -r '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main")] | sort_by(.created_at) | reverse | .[0].workflow_run.id // empty' <<< "$list")"
+          mkdir -p calib
+          if [ -n "$run" ] && gh run download "$run" -n qpf-calibration -D calib; then echo "Restored QPF calibration state from run $run"; else echo "No QPF calibration state yet; starting fresh."; fi
+      - name: Add new Stage IV analyses and refit QPF calibration
+        continue-on-error: true
+        run: python scripts/qpf_calibration.py all
       - name: Record pre-fetch manifest
         id: before
         run: echo "hash=$(cat docs/data/manifest.json docs/aigfs/data/manifest.json 2>/dev/null | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Fetch only the newest uncached AIFS cycle
         id: fetch
         continue-on-error: true
-        run: python scripts/fetch_aifs_pipeline_2.py --min-interval 0.35
+        run: python scripts/fetch_aifs_pipeline_2.py --min-interval 0.35 --rebuild-if-uncalibrated
       - name: Fetch only the newest uncached AIGFS cycle
         id: fetch_aigfs
         continue-on-error: true
-        run: python scripts/fetch_aifs_pipeline_2.py --model aigfs --min-interval 0.6
+        run: python scripts/fetch_aifs_pipeline_2.py --model aigfs --min-interval 0.6 --rebuild-if-uncalibrated
+      - name: Save QPF calibration state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qpf-calibration
+          path: calib/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
       - name: Validate the single published cycle
         run: |
           python scripts/validate_data.py --allow-legacy --latest-only
