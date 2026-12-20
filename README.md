@@ -74,6 +74,22 @@ Without native sf the pipeline falls back to tp × (thermal snow score share).
 
 AIFS `tp` (kg m⁻², accumulated from F+000) is differenced into 6-hour amounts. Tiny negative increments from GRIB packing are clipped; a decrease of more than 0.25 mm stops the run. Window totals are sums of those increments.
 
+### QPF calibration (Stage IV quantile mapping)
+
+`scripts/qpf_calibration.py` corrects each model's 6-hour QPF toward NCEP Stage IV with a rolling quantile map (CDF matching). It fixes how often each amount is forecast (too much light precipitation, heavy amounts too low, an overall wet or dry bias). It does not move precipitation or change its timing.
+
+- **Region:** 40–48°N, 80–66.5°W (0.25° cell centres). Outside it the correction fades linearly to the raw model over 3°.
+- **Truth:** Stage IV 6-hour analyses (NOMADS `pcpanl`), with the HRAP points averaged into each 0.25° cell. A cell needs at least 10 Stage IV points, so Canada and the open ocean are left out.
+- **Tables:** one per model and lead-time bin (F006–F048, F054–F120, F126–F240). They are fit from every archived cycle initialized in the last 60 days and refit every workflow run.
+- **Minimum sample:** a bin is calibrated only once it has ≥ 1500 observed wet cells (≥ 2.5 mm) and ≥ 12 distinct 6-hour periods with at least 5% of the box wet. Until then it stays raw.
+- **Limits:** above the highest fitted quantile, the last slope is carried linearly (between 0.5 and 2). For raw amounts of 1 mm or more, the mapped amount stays between 0.25× and 3× raw.
+- **Snow:** native AIFS snow water is scaled by the same ratio as `tp`. AIGFS snow water already follows `tp`. Precipitation type and snowfall are computed from the calibrated amounts.
+- **State:** archived raw QPF, Stage IV grids and fitted tables (`calib/`) are carried between runs in the `qpf-calibration` workflow artifact. They are never committed.
+- **Back-fill seed:** `calib_seed/` is committed. It holds 60 days of archived runs (AIFS from ECMWF's AWS bucket, AIGFS from `noaa-nws-graphcastgfs-pds`), verified against MRMS MultiSensor QPE 06H Pass 2 and limited to cells Stage IV also covers. `scripts/qpf_backfill.py` builds it. The fit reads it next to `calib/` (live Stage IV wins where both have a time), so tables exist from the first run. It drops out of the 60-day window on its own. If the live table can't calibrate a model, the seed table in `calib_seed/tables/` is used instead.
+- **One-time rebuild:** with `--rebuild-if-uncalibrated` (set in the workflow), a cached cycle built before any table existed is rebuilt once so the calibration shows up right away.
+- **Failure handling:** any calibration error leaves the raw QPF in place and never stops a forecast run.
+- **Commands:** `python scripts/qpf_calibration.py fetch-obs|fit|prune|all`. The fitted bias ratio and wet frequencies for each bin are in `calib/tables/qpf_<model>.json`.
+
 ## Data format (schema 8)
 
 `docs/data/manifest.json` lists exactly one cycle. Each step is `docs/data/<cycle>-v8-<build time>/fNNN.bin.zip`: `header.json` plus raw little-endian C-order arrays on the 253 × 121 grid (−127 to −64°, 23 to 53°, latitudes descending).
@@ -89,6 +105,7 @@ AIFS `tp` (kg m⁻², accumulated from F+000) is differenced into 6-hour amounts
 | `wbz_ft_agl` | ft | highest Tw = 32°F level above ground; 0 when the whole column is ≤ 32°F |
 | `thickness_dam` | dam | 1000–500 mb thickness |
 | `msl_mb` | mb | mean sea-level pressure (optional) |
+| `precip_6h_raw_in` | in | uncalibrated model QPF (present only when a QPF calibration table was applied) |
 | `ptype` | code | 0 none, 1 rain, 2 snow, 3 sleet, 4 freezing rain |
 | `ptype_mix` | flag | 1 = possible transition |
 | `ptype_{rain,snow,sleet,frzr}_prob` | % | Birk scores (conditional, not exclusive) |
@@ -101,6 +118,7 @@ AIFS `tp` (kg m⁻², accumulated from F+000) is differenced into 6-hour amounts
 - Only a cycle newer than the cached one is fetched. A cached cycle is reused only if it was built with the current `SCHEMA_VERSION`; after a physics change the latest cycle is rebuilt once, and the older cycle stays online until the rebuild validates.
 - Every archive is validated before the manifest is switched; old data is pruned only after that.
 - Forecast state lives in a workflow artifact (`forecast-state`), not in Git history.
+- Before each fetch, new Stage IV analyses are added and the QPF calibration tables are refit. Every new cycle's raw QPF is then archived for the next fit (`qpf-calibration` artifact, 14-day retention, rolled forward every run).
 - Schedule: 06:20–08:20 and 18:20–20:20 UTC, hourly (AIFS is complete about 5.5 h after init). Pushes to `docs/`, `scripts/` or `tests/` also rebuild and deploy.
 
 ## Layout

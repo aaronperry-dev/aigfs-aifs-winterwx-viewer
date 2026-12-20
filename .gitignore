@@ -11,3 +11,6 @@ venv/
 *.json.tmp
 .DS_Store
 Thumbs.db
+
+# QPF calibration state (archived forecasts, Stage IV, tables) lives in the qpf-calibration workflow artifact.
+calib/
