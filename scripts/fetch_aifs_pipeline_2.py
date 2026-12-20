@@ -27,6 +27,7 @@ try:
     from requests.adapters import HTTPAdapter
 except ImportError:
     requests = None
+import qpf_calibration
 from winter_physics import (G, WET_MM, M_TO_FT, MM_TO_IN, c_to_f, profile_diagnostics,
                            bourgouin_probabilities, classify, snow_fraction, slr, melt_efficiency)
 
@@ -54,6 +55,7 @@ FIELDS = {
     "wbz_ft_agl": ("ft", "float32le", True),
     "thickness_dam": ("dam", "float32le", False),
     "msl_mb": ("mb", "float32le", False),
+    "precip_6h_raw_in": ("in", "float32le", False),
     "ptype": ("code", "uint8", False),
     "ptype_mix": ("flag", "uint8", False),
     "ptype_rain_prob": ("percent", "uint8", False),
@@ -61,7 +63,8 @@ FIELDS = {
     "ptype_sleet_prob": ("percent", "uint8", False),
     "ptype_frzr_prob": ("percent", "uint8", False),
 }
-OPTIONAL_FIELDS = {"msl_mb"}
+# precip_6h_raw_in: uncalibrated model QPF, written only when a QPF calibration table was applied.
+OPTIONAL_FIELDS = {"msl_mb", "precip_6h_raw_in"}
 PTYPE_METHOD = "birk2021_terrain_sfphase"
 # Which model this run ingests (set by --model). Both write the same schema-8 frames to their own folder:
 # AIFS -> docs/data, AIGFS -> docs/aigfs/data.
@@ -659,13 +662,13 @@ def publish_single_cycle(docs,manifest,entry):
             shutil.rmtree(path)
 
 
-def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
+def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS,force=False):
     data=docs/"data"; data.mkdir(parents=True,exist_ok=True)
     cid=run_dt.strftime("%Y%m%d_%H")+"z"
     # Normal operation enters here only for one newer, complete candidate.
     # Guard direct callers too: a validated same/newer cycle wins.
     cached=latest_valid_cycle(manifest,docs)
-    if cached is not None and cycle_init(cached)>=run_dt:
+    if cached is not None and cycle_init(cached)>=run_dt and not (force and cycle_init(cached)==run_dt):
         log.info("Skipping %s: validated cycle %s already cached",cid,cached["id"])
         publish_single_cycle(docs,manifest,cached)
         return False
@@ -680,6 +683,9 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
         tp_acc=Accumulation("tp"); sf_acc=Accumulation("sf")
         native_sf=None; files={}; total_bytes=0; methods=set(); channels={channel}
         msls=[]; om=[]
+        # Rolling Stage IV quantile-map QPF calibration (scripts/qpf_calibration.py). Raw QPF is archived for
+        # the next fit either way; a missing or unusable table leaves the QPF exactly as the model gave it.
+        calibrator=qpf_calibration.load(MODEL); archive=qpf_calibration.ForecastArchive(MODEL,run_dt); cal_steps=[]
         # Versioned immutable forecast paths prevent stale same-cycle CDN/browser caches.
         rev=cid+f"-v{SCHEMA_VERSION}-"+dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%f")
         for step in steps:
@@ -697,8 +703,17 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
                 excess=sf-tp
                 if np.max(excess)>.5: log.warning("F+%d sf exceeds tp by up to %.2f mm; cap to tp",step,np.max(excess))
                 sf=np.minimum(sf,tp)
+            raw_tp=tp
+            try:
+                archive.add(step,tp,grid[1],grid[0])
+                if calibrator is not None:
+                    tp,sf,applied=calibrator.apply(step,tp,sf,grid[1],grid[0])
+                    if applied: cal_steps.append(step)
+            except Exception as exc:
+                log.warning("QPF calibration skipped at F+%d: %s",step,exc); tp=raw_tp
             d=diagnose(fields)
             arrays,method,probs=interval_products(previous,d,previous_probs,tp,sf)
+            if calibrator is not None: arrays["precip_6h_raw_in"]=np.asarray(raw_tp*MM_TO_IN,dtype="<f4")
             ny,nx=tp.shape
             header={"cycle_id":cid,"schema_version":SCHEMA_VERSION,"algorithm_version":ALGORITHM_VERSION,
                     "init_time_utc":run_dt.isoformat(),"step_h":step,
@@ -706,7 +721,8 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
                     "snow_method":method,"ptype_method":PTYPE_METHOD,
                     "ptype_codes":{"0":"none","1":"rain","2":"snow","3":"sleet","4":"freezing_rain"},
                     "ptype_mix_definition":"secondary score >=25%, confident endpoint phase change, or native snow share 15-85% where the profile is not unambiguously snow",
-                    "source_channel":channel,"model":MODEL_NAMES[MODEL]}
+                    "source_channel":channel,"model":MODEL_NAMES[MODEL],
+                    "qpf_calibration":calibrator.summary() if step in cal_steps else None}
             name=f"f{step:03d}.bin.zip"
             total_bytes+=write_step(stage/name,header,arrays)
             files[str(step)]=f"data/{rev}/{name}"
@@ -723,6 +739,7 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
                "snow_method":",".join(sorted(methods)),
                "grid":{"nx":len(lon),"ny":len(lat),"lon_min":float(lon.min()),"lon_max":float(lon.max()),
                        "lat_min":float(lat.min()),"lat_max":float(lat.max()),"dx":dx,"dy":dy,"lats_desc":True},
+               "qpf_calibration":dict(calibrator.summary(),steps=cal_steps) if calibrator is not None and cal_steps else None,
                "steps":list(steps),"files":files,"bytes_downloaded":client.total_bytes-before_bytes,
                "http_requests":client.total_requests-before_requests,"zip_bundle_bytes":total_bytes}
         # Import validator only after files generated; validate every archive
@@ -732,15 +749,25 @@ def generate_cycle(client,run_dt,channel,docs,manifest,steps=STEPS):
         stage.rename(data/rev)
         publish_single_cycle(docs,manifest,entry)
         log.info("Published %s (%d archives, %.1f MB, %d requests)",cid,len(steps),total_bytes/1e6,entry["http_requests"])
+        try: archive.save()
+        except Exception as exc: log.warning("Could not archive QPF for calibration: %s",exc)
         return True
     finally:
         if stage.exists(): shutil.rmtree(stage)
 
 
-def update_latest(client,now,docs,manifest,dry_run=False):
-    """Make at most one new cycle per invocation, never backfill older runs."""
+def update_latest(client,now,docs,manifest,dry_run=False,rebuild_uncalibrated=False):
+    """Make at most one new cycle per invocation, never backfill older runs.
+
+    rebuild_uncalibrated: if the cached cycle was built without QPF calibration and a table now
+    exists, rebuild that same cycle once (the rebuilt cycle records its calibration, so no loop)."""
     cached=latest_valid_cycle(manifest,docs)
     cutoff=cycle_init(cached) if cached is not None else None
+    force=False
+    if (rebuild_uncalibrated and cached is not None and not cached.get("qpf_calibration")
+            and qpf_calibration.load(MODEL) is not None):
+        log.info("Cached cycle %s has no QPF calibration and a table is available; rebuilding it once",cached["id"])
+        cutoff=cycle_init(cached)-dt.timedelta(seconds=1); force=True
     # Keep exactly one published cycle before ingesting: the current-schema
     # cache, else the newest readable older-schema cycle (shown until rebuilt).
     shown=cached if cached is not None else latest_readable_cycle(manifest,docs)
@@ -758,6 +785,7 @@ def update_latest(client,now,docs,manifest,dry_run=False):
     if dry_run:
         log.info("Dry run: would fetch %s on %s",run_dt,channel)
         return False
+    if force: return generate_cycle(client,run_dt,channel,docs,manifest,force=True)
     return generate_cycle(client,run_dt,channel,docs,manifest)
 
 
@@ -769,6 +797,7 @@ def main():
     p.add_argument("--min-interval",type=float,default=.35)
     p.add_argument("--max-retries",type=int,default=5)
     p.add_argument("--dry-run",action="store_true")
+    p.add_argument("--rebuild-if-uncalibrated",action="store_true",help="Rebuild the cached cycle once if it predates the QPF calibration tables")
     p.add_argument("--cached-init",action="store_true",help="Print latest validated cached init (UTC) without any network use")
     args=p.parse_args()
     if args.min_interval<0: p.error("Invalid throttle")
@@ -787,7 +816,7 @@ def main():
     if requests is None: p.error("Install requirements.txt")
     manifest=load_manifest(docs/"data"/"manifest.json")
     client=RateLimitedSession(min_interval_s=args.min_interval,max_retries=args.max_retries)
-    update_latest(client,dt.datetime.now(dt.timezone.utc),docs,manifest,args.dry_run)
+    update_latest(client,dt.datetime.now(dt.timezone.utc),docs,manifest,args.dry_run,args.rebuild_if_uncalibrated)
 
 if __name__=="__main__": main()
 

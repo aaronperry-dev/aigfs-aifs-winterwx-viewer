@@ -71,7 +71,7 @@ def validate_cycle(c, docs, override_dir=None, expected_steps=None):
                 if k == "ptype" and np.max(a) > 4: raise ValueError("Invalid ptype")
                 if k == "ptype_mix" and np.max(a) > 1: raise ValueError("Invalid mix flag")
                 if k.endswith("_prob") and np.max(a) > 100: raise ValueError("Invalid occurrence probability")
-                if k in ("precip_6h_in", "snow_6h_in", "swe_6h_in") and np.min(a) < 0: raise ValueError("Negative accumulation")
+                if k in ("precip_6h_in", "precip_6h_raw_in", "snow_6h_in", "swe_6h_in") and np.min(a) < 0: raise ValueError("Negative accumulation")
                 arrays[k] = a
             if schema >= 7:
                 wet = arrays["precip_6h_in"] >= WET_IN-1e-6

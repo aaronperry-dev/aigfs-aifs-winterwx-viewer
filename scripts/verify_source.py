@@ -13,11 +13,11 @@ REQUIRED = (
     '.gitignore', 'requirements.txt', 'README.md',
     'scripts/verify_source.py', 'scripts/winter_physics.py',
     'scripts/fetch_aifs_pipeline_2.py', 'scripts/validate_data.py',
-    'scripts/generate_demo_data.py', 'scripts/make_basemap.py', 'scripts/aigfs_source.py', 'scripts/terrain_0p25.bin',
+    'scripts/generate_demo_data.py', 'scripts/make_basemap.py', 'scripts/aigfs_source.py', 'scripts/qpf_calibration.py', 'scripts/terrain_0p25.bin',
     *('docs/' + name for name in (
         '.nojekyll', 'index.html', 'style.css', 'app.js', 'basemap.js', 'basemap.json', 'frame-codec.js', 'frame-worker.js',
         'map-annotations.js', 'leaflet.js', 'leaflet.css', 'fflate.js', 'THIRD_PARTY_NOTICES.md')),
-    'tests/test_physics.py', 'tests/test_latest_cycle.py', 'tests/viewer.test.cjs', 'tests/browser_smoke.py',
+    'tests/test_physics.py', 'tests/test_latest_cycle.py', 'tests/test_qpf_calibration.py', 'tests/viewer.test.cjs', 'tests/browser_smoke.py',
 )
 
 
@@ -34,9 +34,9 @@ def check_source():
         'docs/index.html': ('6-Hour Precip Rate &amp; Ending Type', 'basemap.js', 'frame-codec.js', 'map-annotations.js', 'app.js', 'style.css'),
         'docs/frame-codec.js': ('const CURRENT = 8',),
         'docs/app.js': ('BM.init(map)', 'ISOBAR_MB = 4'),
-        'scripts/fetch_aifs_pipeline_2.py': ('from winter_physics import', 'SCHEMA_VERSION = 8', 'def interval_products('),
+        'scripts/fetch_aifs_pipeline_2.py': ('from winter_physics import', 'SCHEMA_VERSION = 8', 'def interval_products(', 'import qpf_calibration'),
         'scripts/winter_physics.py': ('def melt_efficiency(', 'liquid_share'),
-        '.github/workflows/update_aifs_2.yml': ('--latest-only', 'Fetch only the newest uncached AIFS cycle'),
+        '.github/workflows/update_aifs_2.yml': ('--latest-only', 'Fetch only the newest uncached AIFS cycle', 'qpf_calibration.py all'),
     }
     for name, tokens in markers.items():
         p = ROOT / name
