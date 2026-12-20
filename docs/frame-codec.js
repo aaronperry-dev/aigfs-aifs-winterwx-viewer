@@ -44,7 +44,7 @@
       const copy = raw.slice().buffer;
       const arr = meta.dtype === "uint8" ? new Uint8Array(copy) : new Float32Array(copy);
       const allowNaN = ALLOW_NAN.has(name);
-      const accum = name === "snow_6h_in" || name === "precip_6h_in" || name === "swe_6h_in";
+      const accum = name === "snow_6h_in" || name === "precip_6h_in" || name === "swe_6h_in" || name === "precip_6h_raw_in";
       for (let i = 0; i < n; i++) {
         const v = arr[i];
         if ((!Number.isFinite(v) && !(allowNaN && Number.isNaN(v))) ||
